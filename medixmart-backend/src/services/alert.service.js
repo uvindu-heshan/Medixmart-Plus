@@ -50,15 +50,41 @@ const validateEnum = (value, allowedValues, field, label) => {
  * @param {number} [monthsAhead] - Expiry window in months (defaults to config.business.expiryWindowMonths or 7)
  * @returns {Promise<{ expired_alerts_created: number, warning_alerts_created: number, alerts_auto_resolved: number }>}
  */
-const generateExpiryAlerts = async (monthsAhead) => {
+const validateExpiryWindow = (monthsAhead) => {
   const windowMonths = monthsAhead !== undefined ? monthsAhead : (config.business.expiryWindowMonths || 7);
   if (!Number.isInteger(windowMonths) || windowMonths < 1 || windowMonths > 36) {
     throw new ValidationError('months_ahead must be between 1 and 36.', [
       { field: 'months_ahead', message: 'Must be between 1 and 36.' }
     ]);
   }
+  return windowMonths;
+};
+
+const generateExpiryAlerts = async (monthsAhead) => {
+  const windowMonths = validateExpiryWindow(monthsAhead);
   const query = 'SELECT * FROM generate_expiry_alerts($1)';
   const result = await db.query(query, [windowMonths]);
+  return result.rows[0];
+};
+
+// Reconcile only the selected batches. Empty lists are a no-op.
+const generateExpiryAlertsForBatches = async (monthsAhead, batchIds, client = db) => {
+  const windowMonths = validateExpiryWindow(monthsAhead);
+  if (!Array.isArray(batchIds)) {
+    throw new ValidationError('batch_ids must be an array of positive integer IDs.', [
+      { field: 'batch_ids', message: 'Must be an array of positive integer IDs.' }
+    ]);
+  }
+
+  const parsedBatchIds = [...new Set(batchIds.map((id, index) => parsePositiveInteger(id, `batch_ids[${index}]`)))];
+  if (parsedBatchIds.length === 0) {
+    return { expired_alerts_created: 0, warning_alerts_created: 0, alerts_auto_resolved: 0 };
+  }
+
+  const result = await client.query(
+    'SELECT * FROM generate_expiry_alerts_for_batches($1, $2::int[])',
+    [windowMonths, parsedBatchIds]
+  );
   return result.rows[0];
 };
 
@@ -224,6 +250,7 @@ const getAlertSummary = async () => {
 
 module.exports = {
   generateExpiryAlerts,
+  generateExpiryAlertsForBatches,
   checkLowStockForMedicine,
   generateLowStockAlerts,
   getAlerts,
@@ -234,4 +261,3 @@ module.exports = {
   parsePositiveInteger,
   MAX_INT
 };
-
